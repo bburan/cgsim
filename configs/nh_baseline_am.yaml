@@ -1,0 +1,28 @@
+# Normal-hearing baseline: 4 Hz AM detection, octave-band noise at 4 kHz.
+# Reference pipeline: Verhulst 2018 periphery -> Poisson AN noise -> Carney IC
+# (BE cells, BMF 2/4/8 Hz) -> template observer.
+name: nh_baseline_am
+task:
+  name: am
+  params: {fc: 4000, bandwidth: 1.0, mod_rate: 4, level: 60, steady: 0.25, modulated: 0.5}
+values: [-30, -25, -20, -15, -10, -5, 0]          # 20 log10 m (dB)
+periphery: {name: verhulst2018, params: {implementation: fast}}
+central:
+  name: carney_ic
+  params: {bmf: [2, 4, 8], cell_types: [BE]}
+features: {cf_range: [2000, 8000], cf_pool: 5, bin_width: 0.025}
+observer: {name: template, params: {normalization: diagonal}}
+paradigms:
+  - {type: nafc, n: 3}
+  - {type: gonogo, criterion_dprime: 1.0}
+noise: {fano: 1.0}
+trials: {n_tokens: 8, n_train: 100, n_test: 200}
+hearing:
+  - {name: NH}
+synaptogram:
+  - {name: intact}
+gain:
+  - {name: none}
+run: {n_boot: 200, batch: 8, token_split: disjoint, shared_carriers: true, cf_stride: 4}
+cache_dir: ${CGSIM_DATA}/cache
+seed: 1

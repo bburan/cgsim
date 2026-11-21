@@ -1,0 +1,29 @@
+# Normal-hearing baseline: 4 Hz FM detection, 4 kHz carrier.
+# Envelope/rate-place readout (FM-to-AM conversion across CFs) through the
+# Carney IC. A fine-structure readout (observer.features.FineStructureFeatures
+# on the AN stage) is a separate experiment.
+name: nh_baseline_fm
+task:
+  name: fm
+  params: {fc: 4000, mod_rate: 4, level: 60, steady: 0.25, modulated: 0.5}
+values: [2, 4, 8, 16, 32, 64, 128]                 # peak deviation (Hz)
+periphery: {name: verhulst2018, params: {implementation: fast}}
+central:
+  name: carney_ic
+  params: {bmf: [2, 4, 8], cell_types: [BE]}
+features: {cf_range: [2000, 8000], cf_pool: 5, bin_width: 0.025}
+observer: {name: template, params: {normalization: diagonal}}
+paradigms:
+  - {type: nafc, n: 3}
+  - {type: gonogo, criterion_dprime: 1.0}
+noise: {fano: 1.0}
+trials: {n_tokens: 8, n_train: 100, n_test: 200}
+hearing:
+  - {name: NH}
+synaptogram:
+  - {name: intact}
+gain:
+  - {name: none}
+run: {n_boot: 200, batch: 8, token_split: disjoint, shared_carriers: true, cf_stride: 4}
+cache_dir: ${CGSIM_DATA}/cache
+seed: 1

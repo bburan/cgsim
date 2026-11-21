@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cgsim"
+version = "0.1.0"
+description = "Modular auditory-model framework for predicting psychophysical thresholds under sensorineural hearing loss and central gain"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "xarray",
+    "joblib",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+# The reference periphery. dpgram-nn, deafferentation-model and psiaudio are
+# local repos under cg-simulations/src; install them editable.
+verhulst = ["dpgram_nn", "deafferentation_model", "psiaudio"]
+observer = ["scikit-learn"]
+test = ["pytest"]
+
+# Backends outside cgsim can register here without editing cgsim. Each group
+# maps a backend name to "module:object". Built-in backends are listed in
+# cgsim.registry and do not need entry points.
+# [project.entry-points."cgsim.periphery"]
+# mymodel = "mypackage.module:MyPeriphery"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: runs the cochlear model (seconds to minutes)",
+]

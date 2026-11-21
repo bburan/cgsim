@@ -1,0 +1,41 @@
+# Conda environment for cgsim on a Windows workstation (native, not WSL).
+#
+#   conda env create -f src/cgsim/environment.yml
+#   conda activate cgsim
+#
+# Python 3.12 is used because it is the newest version with Windows wheels
+# for both TensorFlow (CoNNear) and brucezilany (Bruce et al. 2018). The
+# dpgram-nn Cython kernel is rebuilt for this Python (see
+# SETUP_WORKSTATION.md), which needs the Microsoft C++ Build Tools.
+name: cgsim
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy
+  - scipy
+  - pandas
+  - xarray
+  - matplotlib
+  - seaborn
+  - joblib
+  - tqdm
+  - scikit-learn
+  - pyyaml
+  - numba
+  - cython
+  - setuptools
+  - setuptools-scm
+  - wheel
+  - h5py
+  - netcdf4
+  - zarr
+  - arviz
+  - pymc
+  - pytest
+  - pytest-xdist
+  - pip
+  - pip:
+      - tensorflow-cpu
+      - tf_keras
+      - brucezilany
