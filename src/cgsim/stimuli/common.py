@@ -85,7 +85,9 @@ class SegmentLayout:
         self.n = self.n_steady + self.n_mod
         self.n_ramp = int(round(ramp * fs))
         self.n_depth_ramp = int(round(depth_ramp * fs))
-        if self.n_ramp >= self.n_steady:
+        # steady = 0 gives a token modulated throughout (onset ramp inside the
+        # modulated segment), as in Mehraei et al. (2014).
+        if self.n_steady > 0 and self.n_ramp >= self.n_steady:
             raise ValueError('The onset ramp must be shorter than the steady segment')
         if self.n_depth_ramp + self.n_ramp >= self.n_mod:
             raise ValueError('Depth ramp plus offset ramp must be shorter than the modulated segment')
@@ -110,7 +112,8 @@ class SegmentLayout:
 
     @property
     def mod_plateau(self):
-        return slice(self.n_steady + self.n_depth_ramp, self.n - self.n_ramp)
+        # With no steady segment the onset ramp lies inside the modulated one.
+        return slice(max(self.n_steady + self.n_depth_ramp, self.n_ramp), self.n - self.n_ramp)
 
     def depth_profile(self):
         '''

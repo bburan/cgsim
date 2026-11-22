@@ -77,10 +77,16 @@ class STMDetection(DetectionTask):
         Ripple rate w (Hz).
     direction : {'up', 'down'}
         Direction in which the ripple moves along the frequency axis.
-    ripple_phase : float
+    ripple_phase : float or 'random'
         Phase (rad) of the ripple at ``fc`` at the modulation onset.
+        'random' draws it uniformly from [0, 2 pi) for every token and role
+        (from a stream separate from the carrier phases and rove), as in
+        Bernstein et al. (2013) and Mehraei et al. (2014), where the spectral
+        starting phase is random on every presentation.
     steady : float
         Duration (s) of the unmodulated segment (includes the onset ramp).
+        0 gives a token modulated throughout (use ``depth_ramp=0`` and
+        ``equalize='none'``), as in Mehraei et al. (2014).
     modulated : float
         Duration (s) of the modulated segment (includes the depth ramp and
         offset ramp).
@@ -90,9 +96,16 @@ class STMDetection(DetectionTask):
         Duration (s) of the cos^2 rise of the modulation depth.
     level_rove : float
         Width (dB) of a uniform level rove applied per token; 0 = no rove.
-    equalize : {'exact', 'expected'}
+    equalize : {'exact', 'expected', 'none'}
         'expected' only divides the target band by sqrt(1 + m^2 / 2);
-        'exact' also scales each segment's plateau to exactly ``level``.
+        'exact' also scales each segment's plateau to exactly ``level``;
+        'none' applies neither, so with ``power_normalize=False`` the
+        modulation sidebands add power (up to 1.76 dB in the target band at
+        m = 1), as in the sideband construction of Mehraei et al. (2014).
+        ``level`` then sets the level of the unmodulated complex.
+    power_normalize : bool
+        Divide the target-band envelope by sqrt(1 + m^2 / 2) (default True).
+        False gives the plain linear envelope 1 + m sin(...).
     '''
 
     version = '1'
@@ -105,7 +118,7 @@ class STMDetection(DetectionTask):
                  tones_per_octave=50, spectrum='flat', flank_width=1.0, flank_gap=0.0,
                  flank_level=0.0, ripple_density=2.0, mod_rate=4.0, direction='up',
                  ripple_phase=0.0, steady=0.5, modulated=0.5, ramp=0.01, depth_ramp=0.02,
-                 level_rove=0.0, equalize='exact'):
+                 level_rove=0.0, equalize='exact', power_normalize=True):
         super().__init__(fs=fs, level=level, seed=seed)
         self.fc = float(fc)
         self.bandwidth = float(bandwidth)
@@ -121,15 +134,23 @@ class STMDetection(DetectionTask):
         if direction not in ('up', 'down'):
             raise ValueError(f'Unknown direction {direction!r}')
         self.direction = direction
-        self.ripple_phase = float(ripple_phase)
+        if isinstance(ripple_phase, str):
+            if ripple_phase != 'random':
+                raise ValueError(f'Unknown ripple_phase {ripple_phase!r}')
+            self.ripple_phase = 'random'
+        else:
+            self.ripple_phase = float(ripple_phase)
         self.steady = float(steady)
         self.modulated = float(modulated)
         self.ramp = float(ramp)
         self.depth_ramp = float(depth_ramp)
         self.level_rove = float(level_rove)
-        if equalize not in ('exact', 'expected'):
+        if equalize not in ('exact', 'expected', 'none'):
             raise ValueError(f'Unknown equalize option {equalize!r}')
         self.equalize = equalize
+        self.power_normalize = bool(power_normalize)
+        if self.equalize == 'exact' and self.steady == 0:
+            raise ValueError("equalize='exact' needs a steady segment; use 'none' or 'expected'")
         self.layout = SegmentLayout(self.fs, self.steady, self.modulated, self.ramp,
                                     self.depth_ramp)
         self._components = self._build_components()
@@ -145,7 +166,10 @@ class STMDetection(DetectionTask):
                 'ripple_phase': self.ripple_phase, 'steady': self.steady,
                 'modulated': self.modulated, 'ramp': self.ramp,
                 'depth_ramp': self.depth_ramp, 'level_rove': self.level_rove,
-                'equalize': self.equalize}
+                'equalize': self.equalize,
+                # Options added later enter the key only when not default, so
+                # cached runs of existing configurations keep their keys.
+                **({} if self.power_normalize else {'power_normalize': False})}
 
     def _band_positions(self, lo, hi):
         # Tones at the centres of equal log-frequency cells, so that tone
@@ -203,12 +227,23 @@ class STMDetection(DetectionTask):
         phases = carrier_rng.uniform(0, 2 * np.pi, self._components['freq'].size)
         return phases, rove_db(rove_rng, self.level_rove)
 
+    def ripple_start_phase(self, token, role):
+        '''
+        Ripple phase (rad) at ``fc`` at the modulation onset.
+        '''
+        if self.ripple_phase != 'random':
+            return self.ripple_phase
+        # Third spawned stream: carrier phases and rove (streams 0 and 1)
+        # are unchanged.
+        return float(self.rng(token, role).spawn(3)[2].uniform(0, 2 * np.pi))
+
     def _make(self, value, token, role):
         m = depth_db_to_m(value)
         if m > 1:
             raise ValueError(f'Modulation depth {value} dB exceeds 0 dB (m > 1)')
         comp = self._components
         phases, rove = self.tone_phases(token, role)
+        ripple_phase = self.ripple_start_phase(token, role)
         t, t_mod = self.layout.t, self.layout.t_mod
         m_t = m * self.layout.depth_profile()
         s = self.ripple_sign()
@@ -223,8 +258,12 @@ class STMDetection(DetectionTask):
             if m > 0 and target.any():
                 ripple = 2 * np.pi * (self.mod_rate * t_mod
                                       - s * self.ripple_density * comp['x'][idx, None]) \
-                    + self.ripple_phase
-                env = np.where(target[:, None], sam_gain(m_t, ripple), 1.0)
+                    + ripple_phase
+                if self.power_normalize:
+                    gain = sam_gain(m_t, ripple)
+                else:
+                    gain = 1 + m_t * np.sin(ripple)
+                env = np.where(target[:, None], gain, 1.0)
             x += np.sum(comp['amplitude'][idx, None] * env * carrier, axis=0)
         if self.equalize == 'exact':
             x = self.layout.equalize(x)

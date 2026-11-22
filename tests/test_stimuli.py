@@ -367,3 +367,109 @@ def test_periphery_accepts_stimulus(name):
     validate_an_response(an)
     r = an.sel(cf=4000, method='nearest').sel(time=slice(*task.analysis_window())).mean('time')
     assert float(r.sel(fiber='HSR')) > float(r.sel(fiber='LSR')) > 0
+
+
+def test_stm_random_ripple_phase():
+    '''Random ripple phase varies by token and role; carriers and keys are unaffected.'''
+    task = make('stm', ripple_phase='random', tones_per_octave=50)
+    fixed = make('stm', tones_per_octave=50)
+    phases = [task.ripple_start_phase(k, 'target') for k in range(6)]
+    assert len(set(np.round(phases, 6))) == 6
+    assert all(0 <= p < 2 * np.pi for p in phases)
+    assert task.ripple_start_phase(0, 'target') != task.ripple_start_phase(0, 'reference')
+    # Same carrier phases and rove as the fixed-phase task.
+    np.testing.assert_array_equal(task.tone_phases(3, 'target')[0], fixed.tone_phases(3, 'target')[0])
+    # The modulated waveform uses the drawn phase (sideband phase at fc).
+    comp, C, U, L = stm_components(task, task.target(-6.0, 2))
+    t0 = task.layout.n_steady / task.fs
+    target = comp['band'] == 0
+    dphi = np.unwrap(np.angle(U[target]) - np.angle(C[target]))
+    _, intercept = np.polyfit(comp['x'][target], dphi, 1)
+    expected = task.ripple_start_phase(2, 'target') - 2 * np.pi * task.mod_rate * t0 - np.pi / 2
+    assert np.angle(np.exp(1j * (intercept - expected))) == pytest.approx(0, abs=1e-6)
+
+
+def test_stm_defaults_keep_cache_key():
+    '''New options enter the config only when not default.'''
+    cfg = make('stm').config()
+    assert 'power_normalize' not in cfg
+    assert make('stm', power_normalize=False).config()['power_normalize'] is False
+
+
+def test_stm_unnormalized_full_modulation():
+    '''Mehraei layout: modulated throughout, linear 1 + m sin, sidebands add power.'''
+    kw = dict(steady=0.0, modulated=0.5, ramp=0.02, depth_ramp=0.0, equalize='none',
+              power_normalize=False, flank_width=0.0, tones_per_octave=50, ripple_phase='random')
+    task = make('stm', **kw)
+    assert task.analysis_window() == pytest.approx((0.0, 0.5))
+    comp, C, U, L = stm_components(task, task.target(0.0, 1))
+    m = (np.abs(U) + np.abs(L)) / np.abs(C)
+    np.testing.assert_allclose(m[comp['band'] == 0], 1.0, rtol=1e-6)
+    # Carrier amplitude is the same as in the unmodulated reference (no normalisation).
+    _, C0, _, _ = stm_components(task, task.target(-np.inf, 1))
+    np.testing.assert_allclose(np.abs(C), np.abs(C0), rtol=1e-6)
+    with pytest.raises(ValueError):
+        make('stm', **{**kw, 'equalize': 'exact'})
+
+
+def _psiaudio_stm(task, value, token, role='target'):
+    '''
+    The cgsim STM waveform rebuilt with psiaudio.stim.stm (method='sum'):
+    target-band tones with the ripple, flanker tones unmodulated, then the
+    same level scaling and ramps. Needs steady=0 (psiaudio has no depth ramp).
+    '''
+    from psiaudio import stim as pstim
+    from cgsim.stimuli.common import depth_db_to_m, level_to_rms
+    assert task.steady == 0 and task.depth_ramp == 0 and task.equalize != 'exact'
+    comp = task.components()
+    phases, rove = task.tone_phases(token, role)
+    m = depth_db_to_m(value)
+    tgt = comp['band'] == 0
+    f_t = comp['freq'][tgt]
+    s = task.ripple_sign()
+    # cgsim: 1 + m sin(2 pi (w t - s Omega x) + rp), x = log2(f / fc).
+    # psiaudio: 1 + d cos(2 pi cps t + 2 pi cpo log2(f / f_min) + rp').
+    rp = task.ripple_start_phase(token, role) \
+        - 2 * np.pi * s * task.ripple_density * np.log2(f_t.min() / task.fc) - np.pi / 2
+    kw = dict(fs=task.fs, duration=task.duration, amplitude=None, method='sum', mod_type='linear')
+    x = np.zeros(task.layout.n)
+    # Equal-amplitude tones within each band: one call per band with that amplitude.
+    for band in (-1, 0, 1):
+        sel = comp['band'] == band
+        if not sel.any():
+            continue
+        amp = comp['amplitude'][sel]
+        assert np.allclose(amp, amp[0])
+        x += pstim.stm(frequency=comp['freq'][sel], level=amp[0] / np.sqrt(2), phase=phases[sel],
+                       depth=m if band == 0 else 0.0, cps=task.mod_rate,
+                       cpo=-s * task.ripple_density if band == 0 else 0.0,
+                       ripple_phase=rp if band == 0 else 0.0,
+                       normalize=task.power_normalize, **kw)
+    x = x * level_to_rms(task.level + rove)
+    return x * task.layout.onset_offset_envelope()
+
+
+MEHRAEI = dict(fc=4000, bandwidth=1.0, tones_per_octave=1000, spectrum='equal',
+               flank_width=(3.0, 0.0), flank_gap=0.0, flank_level=-15.0, mod_rate=4,
+               ripple_phase='random', level=86, level_rove=5.0, steady=0.0, modulated=0.5,
+               ramp=0.02, depth_ramp=0.0, equalize='none', power_normalize=False)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('density, direction, value, normalize',
+                         [(2.0, 'up', 0.0, False), (4.0, 'down', -12.0, False),
+                          (0.5, 'up', -6.0, False), (2.0, 'down', -3.0, True)])
+def test_stm_matches_psiaudio(density, direction, value, normalize):
+    '''cgsim's STM equals psiaudio.stim.stm for the Mehraei et al. (2014) stimulus.'''
+    stim_mod = pytest.importorskip('psiaudio.stim')
+    if 'method' not in stim_mod.stm.__code__.co_varnames:
+        pytest.skip("psiaudio without stm(method='sum') (fix-stm branch)")
+    task = TASK.create('stm', **{**MEHRAEI, 'ripple_density': density, 'direction': direction,
+                                 'power_normalize': normalize})
+    for token in (0, 5):
+        a = task.target(value, token)
+        b = _psiaudio_stm(task, value, token)
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-9 * np.abs(a).max())
+    a = task.reference(3)
+    b = _psiaudio_stm(task, -np.inf, 3, role='reference')
+    np.testing.assert_allclose(a, b, rtol=0, atol=1e-9 * np.abs(a).max())
