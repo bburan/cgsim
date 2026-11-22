@@ -300,6 +300,71 @@ class ConditionRunner:
         out[np.concatenate(order)] = x
         return out
 
+    def stage_outputs(self, key, n_trials, cf_range, gains, stages=('cn', 'ic'), noise=True):
+        '''
+        Full outputs of central ``stages`` for ``n_trials`` trials of one
+        cached stimulus (no feature reduction), for :mod:`cgsim.trialcache`.
+
+        With ``noise=False`` the expected population rate goes through the
+        central stage once (``n_trials`` must be 1), as in
+        :meth:`expected_features`.
+
+        Returns
+        -------
+        values : dict of stage -> array (n_trials, ...)
+        info : dict of stage -> {'dims', 'coords', 'fs'} (dims after the trial axis)
+        '''
+        pop = self._population(key, self.cond.synaptogram, cf_range)
+        fano = float(self.cond.noise.get('fano', 1.0))
+        cf = pop['cf'].values
+        fs = float(pop.attrs['fs'])
+        if not noise and n_trials != 1:
+            raise ValueError('noise=False gives one (expected) trial')
+
+        def batches():
+            if not noise:
+                yield pop.values[np.newaxis].astype(np.float32), np.random.default_rng(0)
+                return
+            for start in range(0, n_trials, self.batch):
+                n = min(self.batch, n_trials - start)
+                yield sample_population(pop, self.rng, n_trials=n, fano=fano).values, self.rng
+
+        parts = {s: [] for s in stages}
+        info = {}
+        for x, rng in batches():
+            out = self.central._process(x, fs, cf, gains, rng)
+            for s in stages:
+                values, inf = out[s]
+                parts[s].append(values)
+                info[s] = {'dims': list(inf['dims']), 'fs': float(inf['fs']),
+                           'coords': {k: np.asarray(v).tolist() for k, v in inf.get('coords', {}).items()}}
+        return {s: np.concatenate(parts[s], axis=0) for s in stages}, info
+
+    def class_stage_outputs(self, keys, kind, value, n_trials, cf_range, gains, tokens=None,
+                            stages=('cn', 'ic')):
+        '''
+        :meth:`stage_outputs` for ``n_trials`` trials of one class, each using
+        a token drawn at random from ``tokens`` (as :meth:`class_features`).
+        Also returns the token of every trial.
+        '''
+        pool = np.arange(self.n_tokens) if tokens is None else np.asarray(tokens)
+        drawn = self.rng.choice(pool, size=n_trials)
+        out, order, info = {s: [] for s in stages}, [], None
+        for k in np.unique(drawn):
+            idx = np.flatnonzero(drawn == k)
+            v, info = self.stage_outputs(keys[(kind, value, int(k))], idx.size, cf_range, gains, stages)
+            for s in stages:
+                out[s].append(v[s])
+            order.append(idx)
+        order = np.concatenate(order)
+        result = {}
+        for s in stages:
+            x = np.concatenate(out[s])
+            y = np.empty_like(x)
+            y[order] = x
+            result[s] = y
+        return result, info, drawn
+
     def run(self):
         '''
         Simulate the condition.
