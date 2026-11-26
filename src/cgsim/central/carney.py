@@ -114,15 +114,27 @@ def tau_for_bmf(bmf, ic=None, cn=None):
     frequency ``bmf`` (Hz).
 
     Solves ``linear_bmf(tau_ex) = bmf`` with Brent's method on log scales.
-    The peak frequency falls monotonically with ``tau_ex``.
+    The peak frequency falls monotonically with ``tau_ex`` above the
+    ``tau_ex`` that gives the highest reachable BMF; below it the CN stage's
+    own low-pass dominates and the peak falls again. The search uses the
+    monotonic branch only. With the canonical CN the highest reachable BMF
+    is about 172 Hz (``tau_ex`` about 0.2 ms); higher BMFs raise ValueError.
     '''
     ic = {**CarneyIC.IC_DEFAULT, **(ic or {})}
     cn = {**SFIE.CN_DEFAULT, **(cn or {})}
+    grid = np.geomspace(1e-5, 5.0, 200)
+    peaks = np.array([linear_bmf(t, ic, cn) for t in grid])
+    i_max = int(np.argmax(peaks))
+    if bmf > peaks[i_max]:
+        raise ValueError(f'BMF {bmf} Hz is above the highest BMF this CN -> IC chain reaches '
+                         f'({peaks[i_max]:.0f} Hz at tau_ex {grid[i_max] * 1e3:.3f} ms)')
 
     def err(log_tau):
         return np.log(linear_bmf(np.exp(log_tau), ic, cn)) - np.log(bmf)
 
-    return float(np.exp(optimize.brentq(err, np.log(1e-5), np.log(5.0), xtol=1e-6)))
+    if np.isclose(bmf, peaks[i_max]):
+        return float(grid[i_max])
+    return float(np.exp(optimize.brentq(err, np.log(grid[i_max]), np.log(5.0), xtol=1e-6)))
 
 
 @CENTRAL.register('carney_ic')

@@ -78,12 +78,11 @@ def stm_components(task, x, chunk=4000):
 
 # --- registry and interface -------------------------------------------------
 
-def test_registry_and_speech_placeholder():
+def test_registry():
     assert set(TASKS) <= set(TASK.available())
+    # The vowel task is an identification task, not a detection task, so it
+    # is used directly (cgsim.stimuli.speech) rather than through TASK.
     assert 'speech' not in TASK.available()
-    from cgsim.stimuli.speech import SpeechInNoise
-    with pytest.raises(NotImplementedError):
-        SpeechInNoise()
 
 
 @pytest.mark.parametrize('name', TASKS)

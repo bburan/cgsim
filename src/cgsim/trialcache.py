@@ -46,6 +46,24 @@ def _json_default(x):
     return str(x)
 
 
+def _replace(tmp, path):
+    '''
+    Atomically move ``tmp`` to ``path``. On Windows, replacing a file that
+    another process has open fails with PermissionError; the destination then
+    already holds the same content (written by a concurrent job for the same
+    trial set), so keep it and drop ``tmp``.
+    '''
+    try:
+        os.replace(tmp, path)
+    except PermissionError:
+        if not Path(path).exists():
+            raise
+        try:
+            Path(tmp).unlink()
+        except OSError:
+            pass
+
+
 def trialset_spec(periphery_keys, population, noise, n_trials, seed, tokens=None):
     '''
     Dict that determines a set of noisy trials.
@@ -117,7 +135,7 @@ class TrialCache:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f'.tmp{os.getpid()}.npy')
         np.save(tmp, values)
-        os.replace(tmp, path)
+        _replace(tmp, path)
 
     @staticmethod
     def _write_json(path, obj):
@@ -125,7 +143,7 @@ class TrialCache:
             return
         tmp = path.with_suffix(f'.tmp{os.getpid()}')
         tmp.write_text(json.dumps(obj, default=_json_default, indent=1))
-        os.replace(tmp, path)
+        _replace(tmp, path)
 
     # -- reading -------------------------------------------------------------
     def has_chunk(self, spec, stage, skey, chunk):
