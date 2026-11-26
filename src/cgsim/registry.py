@@ -118,6 +118,10 @@ OBSERVER = Registry('observer', {
     'linear': 'cgsim.observer.linear:LinearObserver',
 })
 
+EVOKED = Registry('evoked', {
+    'unitary_kernels': 'cgsim.evoked:UnitaryKernels',
+})
+
 TASK = Registry('task', {
     'fm': 'cgsim.stimuli.fm:FMDetection',
     'am': 'cgsim.stimuli.am:AMDetection',

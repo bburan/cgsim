@@ -11,11 +11,11 @@ Stages (each swappable through :mod:`cgsim.registry`)::
                     -> features -> observer -> paradigm (go/no-go, n-AFC)
                     -> psychometric fit -> threshold
 '''
-from .registry import PERIPHERY, CENTRAL, OBSERVER, TASK
+from .registry import PERIPHERY, CENTRAL, OBSERVER, TASK, EVOKED
 from .profiles import HearingProfile, SynaptogramProfile
 from .gain import CentralGain
 
 __version__ = '0.1.0'
 
-__all__ = ['PERIPHERY', 'CENTRAL', 'OBSERVER', 'TASK', 'HearingProfile',
+__all__ = ['PERIPHERY', 'CENTRAL', 'OBSERVER', 'TASK', 'EVOKED', 'HearingProfile',
            'SynaptogramProfile', 'CentralGain']
