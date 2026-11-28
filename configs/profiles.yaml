@@ -56,6 +56,12 @@ hearing:
         54 dB HL at 4 kHz exceeds the Verhulst limit; use bruce2018.
       audiogram: {250: 22, 500: 26, 1000: 32, 2000: 43, 3000: 52, 4000: 54, 6000: 60, 8000: 62}
       saturates_verhulst: true
+    mehraei_minus10:
+      description: >-
+        Mehraei et al. (2014) D/HH mean audiogram (mehraei_hi) with 10 dB less
+        loss at every frequency.
+      audiogram: {250: 12, 500: 16, 1000: 22, 2000: 33, 3000: 42, 4000: 44, 6000: 50, 8000: 52}
+      saturates_verhulst: true
     # Profiles matching the four hearing-impaired cochlea variants shipped
     # with CoNNear (trained on the Verhulst Flat25/Flat35/Slope25/Slope35
     # pole sets). Values are the target losses from Verhulstetal2018Model

@@ -33,7 +33,8 @@ average spectrum of the corpus nuclei) or ``{'type': 'ssn', 'spectrum':
 'jin_liu_2019'`` is the long-term speech-shaped noise of Jin & Liu (2014) and
 Liu & Jin (2019): Gaussian noise shaped by the average spectrum of 12-talker
 babble, as plotted (LPC, to 6.1 kHz) in Liu & Jin (2019) Fig. 1. New maskers
-register in :data:`MASKERS`.
+register in :data:`MASKERS`. ``{'type': 'win_babble'}`` is the multitalker
+babble of the Words-in-Noise test (:mod:`cgsim.stimuli.win`), words removed.
 '''
 import functools
 import hashlib
@@ -222,6 +223,8 @@ def make_masker(spec, corpus=None):
     Masker from a dict ``{'type': name, **params}`` (or a name).
     '''
     spec = {'type': spec} if isinstance(spec, str) else dict(spec)
+    if spec['type'] == 'win_babble' and 'win_babble' not in MASKERS:
+        from . import win  # noqa: F401  (registers the WIN babble)
     cls = MASKERS[spec.pop('type')]
     return cls(corpus=corpus, **spec)
 

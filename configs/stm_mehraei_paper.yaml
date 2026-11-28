@@ -30,7 +30,7 @@ paradigms:
   - {type: nafc, n: 3}
 noise: {fano: 1.0}
 trials: {n_tokens: 32, n_train: 200, n_test: 200}
-hearing: [NH, mehraei_hi]
+hearing: [NH, mehraei_hi, mehraei_minus10]
 synaptogram: [intact]
 gain:
   - {name: none}
