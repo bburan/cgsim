@@ -1,0 +1,44 @@
+# Variant of stm_mehraei_paper.yaml for the STM/WIN reconciliation (2026-11-28): true fibre count per
+# channel (fibres_per_section greenwood, as in the WIN/vowel runs) and IC output at 200 Hz (as WIN).
+# STM detection matched to Mehraei et al. (2014, Exp. 1) at 4 kHz, NH vs the Mehraei HI mean audiogram.
+# Stimulus (see docs/literature/literature_notes.md, section 8):
+#   1000 equal-amplitude random-phase tones/octave; modulated octave at 4 kHz; three lower octaves
+#   (353-2828 Hz) unmodulated at -15 dB; linear sinusoidal modulation 1 + m sin(.) added as sidebands
+#   (not power-normalised); ripple starting phase random on every presentation; new carrier per
+#   presentation and an independent unmodulated comparison noise (run.shared_carriers: false);
+#   500 ms modulated throughout with 20-ms ramps; 86 dB SPL overall, roved +/-2.5 dB per interval.
+# Periphery: Bruce 2018 (Verhulst loses the ripple at 86 dB and cannot produce 54 dB HL at 4 kHz),
+#   ohc_fraction 2/3 (BEZ default). 60 CFs 1.4-11.4 kHz pooled over 3.
+# Readout: 4-Hz modulation amplitude per IC channel (phase-invariant; the ripple phase is random).
+name: stm_mehraei_paper_gw
+task:
+  name: stm
+  params: {fc: 4000, bandwidth: 1.0, tones_per_octave: 1000, spectrum: equal,
+           flank_width: [3.0, 0.0], flank_gap: 0.0, flank_level: -15.0,
+           ripple_density: 2.0, mod_rate: 4, direction: up, ripple_phase: random,
+           level: 86, level_rove: 5.0, steady: 0.0, modulated: 0.5, ramp: 0.02,
+           depth_ramp: 0.0, equalize: none, power_normalize: false}
+values: [-24, -20, -16, -12, -8, -4, 0]          # 20 log10 m (dB)
+periphery:
+  name: bruce2018
+  params: {cfs: [1400.0, 1450.7, 1503.1, 1557.5, 1613.9, 1672.3, 1732.8, 1795.5, 1860.5, 1927.8, 1997.5, 2069.8, 2144.7, 2222.3, 2302.7, 2386.1, 2472.4, 2561.9, 2654.6, 2750.6, 2850.1, 2953.3, 3060.1, 3170.9, 3285.6, 3404.5, 3527.7, 3655.3, 3787.6, 3924.6, 4066.6, 4213.8, 4366.3, 4524.2, 4687.9, 4857.6, 5033.3, 5215.5, 5404.2, 5599.7, 5802.3, 6012.3, 6229.9, 6455.3, 6688.8, 6930.9, 7181.7, 7441.5, 7710.8, 7989.8, 8278.9, 8578.5, 8888.9, 9210.5, 9543.8, 9889.1, 10246.9, 10617.7, 11001.9, 11400.0], min_fibers: 20, seed: 1, ohc_fraction: 0.6666666666666666}
+central:
+  name: carney_ic
+  params: {bmf: [2, 4, 8], cell_types: [BE], fs_out: 200.0}
+features: {type: modspec, mod_rates: [4], cf_range: [1400, 11400], cf_pool: 3, taper: none, output: amplitude}
+observer: {name: template, params: {normalization: diagonal}}
+paradigms:
+  - {type: nafc, n: 2, criterion: 0.794}   # Mehraei 3-down-1-up
+  - {type: nafc, n: 3}
+noise: {fano: 1.0}
+trials: {n_tokens: 32, n_train: 200, n_test: 200}
+hearing: [NH, mehraei_hi, mehraei_minus10]
+synaptogram: [intact]
+gain:
+  - {name: none}
+sweep:
+  task.params.ripple_density: [0.5, 1.0, 2.0, 4.0]
+  task.params.direction: [up, down]
+run: {n_boot: 200, batch: 8, token_split: disjoint, shared_carriers: false, cf_stride: 1, fibres_per_section: greenwood}
+cache_dir: D:/OHSU/cg-simulations/cache_bruce
+seed: 1

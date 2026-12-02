@@ -132,6 +132,11 @@ synaptogram:
       reference: age
       age: 25
       requires: DEAFFERENTATION_BASE_PATH
+    age30:
+      description: Mean synaptogram of a 30-year-old.
+      reference: age
+      age: 30
+      requires: DEAFFERENTATION_BASE_PATH
     age50:
       description: Mean synaptogram of a 50-year-old.
       reference: age
