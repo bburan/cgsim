@@ -315,7 +315,14 @@ class Bruce2018(PeripheryBackend):
     fs_out : float
         Output rate (Hz); spikes are summed into bins of ``1 / fs_out``.
     noise : {'RANDOM', 'FIXED_SEED', 'ONES', 'FIXED_MATLAB'}
-        Fractional-Gaussian-noise mode of the synapse (brucezilany NoiseType).
+        Fractional-Gaussian-noise mode of the synapse (brucezilany NoiseType);
+        'ONES' turns the noise off.
+    output : {'spikes', 'rate'}
+        'spikes': rate per fibre from the simulated spike trains (stochastic).
+        'rate': BEZ2018's analytic expected discharge rate (meanrate), i.e.
+        the expected PSTH, averaged over the simulated fibres of each class
+        (their spontaneous rates and refractory periods differ). Spike-count
+        noise is then left to the population stage.
     power_law : {'APPROXIMATED', 'ACTUAL'}
         Power-law adaptation implementation.
     min_fibers : int
@@ -332,7 +339,9 @@ class Bruce2018(PeripheryBackend):
 
     def __init__(self, fs=100e3, cfs=None, n_cf=50, cf_range=(125.0, 16000.0),
                  species='human_shera', ohc_fraction=1.0, fs_out=20e3, noise='RANDOM',
-                 power_law='APPROXIMATED', min_fibers=1, seed=0, python=None):
+                 power_law='APPROXIMATED', min_fibers=1, seed=0, output='spikes', python=None):
+        if output not in ('spikes', 'rate'):
+            raise ValueError(f"output must be 'spikes' or 'rate', got {output!r}")
         if float(fs) not in (100e3, 200e3, 500e3):
             raise ValueError(f'BEZ2018 needs fs of 100, 200 or 500 kHz, got {fs}')
         if species not in SPECIES:
@@ -351,6 +360,7 @@ class Bruce2018(PeripheryBackend):
         self.power_law = power_law
         self.min_fibers = int(min_fibers)
         self.seed = int(seed)
+        self.output = output
         self.python = python
 
     @property
@@ -361,8 +371,9 @@ class Bruce2018(PeripheryBackend):
 
     def config(self):
         # ``python`` is excluded: where the model runs does not change the
-        # output.
-        return {
+        # output. ``output`` is listed only when not the default, so that
+        # existing 'spikes' cache keys are unchanged.
+        cfg = {
             'fs': self.input_fs,
             'cf': [float(c) for c in self.cf],
             'species': self.species,
@@ -373,6 +384,9 @@ class Bruce2018(PeripheryBackend):
             'min_fibers': self.min_fibers,
             'seed': self.seed,
         }
+        if self.output != 'spikes':
+            cfg['output'] = self.output
+        return cfg
 
     def build_job(self, waveform, hearing, synaptogram):
         '''
@@ -391,6 +405,7 @@ class Bruce2018(PeripheryBackend):
             'species': np.str_(SPECIES[self.species]),
             'noise': np.str_(self.noise),
             'power_law': np.str_(self.power_law),
+            'output': np.str_(self.output),
             **draw_fibers(counts, self.seed),
         }
         return job, imp, counts
@@ -401,9 +416,11 @@ class Bruce2018(PeripheryBackend):
         job, imp, counts = self.build_job(waveform, hearing, synaptogram)
         result = run_job(job, self.python)
         n = np.maximum(result['n_fibers'], 1)
-        rates = result['spikes'] / n[..., np.newaxis] * self.fs_out
+        rates = result['spikes'] / n[..., np.newaxis]
+        if self.output == 'spikes':
+            rates = rates * self.fs_out
         attrs = {'hearing': hearing.name, 'synaptogram': synaptogram.name,
-                 'species': self.species, 'n_fibers_total': int(result['n_fibers'].sum())}
+                 'species': self.species, 'output': self.output,'n_fibers_total': int(result['n_fibers'].sum())}
         short = imp['shortfall']
         if np.isfinite(short).any():
             attrs['impairment_shortfall_max_db'] = float(np.nanmax(short))

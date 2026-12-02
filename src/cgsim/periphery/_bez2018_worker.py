@@ -24,10 +24,14 @@ spont, tabs, trel : (n_fiber,) spontaneous rate (spikes/s), absolute and
 fiber_seed : (n_fiber,) seed of each fibre's random generator
 decimation : int, number of model samples summed into one output bin
 species, noise, power_law : str, enum names in brucezilany
+output : str, optional; 'spikes' (default) sums each fibre's spike train,
+    'rate' sums its analytic expected discharge rate (BEZ2018 meanrate,
+    spikes/s), averaged within each output bin
 
 Result arrays (npz)
 -------------------
-spikes : (3, n_cf, n_bins) spike counts summed over the fibres of each class
+spikes : (3, n_cf, n_bins) spike counts ('spikes') or expected rates in
+    spikes/s ('rate'), summed over the fibres of each class
 n_fibers : (3, n_cf) number of fibres simulated per class
 '''
 import sys
@@ -53,6 +57,7 @@ def simulate(job):
     noise = getattr(bz.NoiseType, str(job['noise']))
     power_law = getattr(bz.PowerLaw, str(job['power_law']))
     decimation = int(job['decimation'])
+    expected = 'output' in job and str(job['output']) == 'rate'
     n_bins = n // decimation
 
     cf = np.asarray(job['cf'], dtype=float)
@@ -75,11 +80,15 @@ def simulate(job):
                              spontaneous_firing_rate=spont,
                              abs_refractory_period=float(job['tabs'][j]),
                              rel_refractory_period=float(job['trel'][j]),
-                             calculate_stats=False,
+                             calculate_stats=expected,
                              rng=bz.RandomGenerator(int(job['fiber_seed'][j])))
-            psth = np.asarray(out.psth, dtype=float)[:n_bins * decimation]
             k = int(job['fiber_class'][j])
-            spikes[k, i] += psth.reshape(n_bins, decimation).sum(axis=1)
+            if expected:
+                r = np.asarray(out.mean_firing_rate, dtype=float)[:n_bins * decimation]
+                spikes[k, i] += r.reshape(n_bins, decimation).mean(axis=1)
+            else:
+                psth = np.asarray(out.psth, dtype=float)[:n_bins * decimation]
+                spikes[k, i] += psth.reshape(n_bins, decimation).sum(axis=1)
             n_fibers[k, i] += 1
     return {'spikes': spikes, 'n_fibers': n_fibers}
 
