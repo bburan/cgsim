@@ -279,21 +279,26 @@ def ic_stage_key():
     return __import__('cgsim.trialcache', fromlist=['stage_key']).stage_key(cfg)
 
 
-def trial_spec(pkey, sid, hearing):
+def trial_spec(pkey, sid, hearing, n_trials=None, part=0):
+    '''
+    Trial set of one stimulus. ``part`` > 0 is a supplementary set with its own
+    seed (part 0 keeps the original key), e.g. extra quiet trials for WIN.
+    '''
     from cgsim.trialcache import trialset_spec
     _, s = profiles(hearing)
     pop = {'synaptogram': s.to_dict(), 'cf_range': [PERIPHERY['cfs'][0], PERIPHERY['cfs'][-1]],
            'cf_stride': 1, 'fibres_per_section': FIBRES_PER_SECTION}
     tag = int(hashlib.sha1(sid.encode()).hexdigest()[:8], 16)
-    return trialset_spec([pkey], pop, {'fano': 1.0}, N_TRIALS, [1, SEED_TAG, tag])
+    seed = [1, SEED_TAG, tag] + ([int(part)] if part else [])
+    return trialset_spec([pkey], pop, {'fano': 1.0}, N_TRIALS if n_trials is None else n_trials, seed)
 
 
-def trial_job(pkey, sid, hearing):
+def trial_job(pkey, sid, hearing, n_trials=None, part=0):
     from cgsim.deafferentation import population_rate, sample_population
     from cgsim.periphery.cache import PeripheryCache
     from cgsim.trialcache import TrialCache
     tc = TrialCache(TRIAL_CACHE)
-    spec = trial_spec(pkey, sid, hearing)
+    spec = trial_spec(pkey, sid, hearing, n_trials, part)
     skey = ic_stage_key()
     if tc.has_chunk(spec, 'ic', skey, 0):
         return 0
@@ -310,7 +315,7 @@ def trial_job(pkey, sid, hearing):
     total = counts.sum('fiber')
     for fibres in groups.values():
         pop = population_rate(an.sel(fiber=fibres), counts.sel(fiber=fibres))
-        noisy = sample_population(pop, rng, n_trials=N_TRIALS)
+        noisy = sample_population(pop, rng, n_trials=spec['n_trials'])
         if SR_CHANNELS != 'pooled' and SR_SCALE == 'synapses':
             gain = (total / counts.sel(fiber=fibres).sum('fiber')).interp(cf=noisy.cf.values)
             noisy = noisy * gain.values[:, None].astype(noisy.dtype)
@@ -368,9 +373,10 @@ def run_trials(pkeys, hearing):
 # ----------------------------------------------------------------------------
 # Stage 3: features and classifier
 # ----------------------------------------------------------------------------
-def load_ic(pkey, sid, hearing):
+def load_ic(pkey, sid, hearing, n_trials=None, part=0):
     from cgsim.trialcache import TrialCache
-    return TrialCache(TRIAL_CACHE).load(trial_spec(pkey, sid, hearing), 'ic', ic_stage_key(), mmap=False)
+    return TrialCache(TRIAL_CACHE).load(trial_spec(pkey, sid, hearing, n_trials, part), 'ic', ic_stage_key(),
+                                        mmap=False)
 
 
 def segment_bins(fs, n_time):

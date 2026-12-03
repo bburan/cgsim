@@ -45,6 +45,7 @@ Options (also env, so joblib workers see them):
     --sat-scale=1                CGSIM_WIN_SAT_SCALE: multiplies the Poisson saturation scale SAT_K
     --seed=0                     CGSIM_WIN_SEED: seed of the output-stage noise
     --n-unit=channel|ihc         CGSIM_WIN_N_UNIT: N per IC channel or per IHC width (see neurons_per_channel)
+    --quiet-trials=20            CGSIM_WIN_QUIET_TRIALS: quiet trials per word (4 = main trial set only)
 Results go to OUT_BASE/<task key>/.
 '''
 import json
@@ -83,6 +84,9 @@ R_MAX = 200.0   # spikes/s; only R_MAX x n_neurons matters
 TASK = {'level': LEVEL, 'carrier': False, 'lead': 0.25, 'tail': 0.05, 'ramp': 0.01, 'seed': 1}
 #: NH calibration target: WIN 50% point (dB S/B), Wilson & Burks (2005), mean of Lists 1 and 2.
 NH_TARGET_50 = 4.7
+#: Quiet trials per word: the N_TRIALS of the main trial set plus a supplementary
+#: set (part 1, own seed) so the quiet classifier is not limited to 3 training trials.
+QUIET_TRIALS = int(os.environ.get('CGSIM_WIN_QUIET_TRIALS', '20'))
 
 _cache = {}
 
@@ -168,6 +172,13 @@ def run_trials(pkeys, hearing):
     done = Parallel(n_jobs=N_JOBS, verbose=5, batch_size=4)(
         delayed(vp.trial_job)(k, sid, hearing) for sid, k in pkeys.items())
     print(f'trials: {sum(done)} written in {(time.time() - t0) / 60:.1f} min', flush=True)
+    quiet = {sid: k for sid, k in pkeys.items() if sid.split('|')[1] == 'quiet'}
+    if QUIET_TRIALS > vp.N_TRIALS and quiet:
+        t0 = time.time()
+        done = Parallel(n_jobs=N_JOBS, verbose=5, batch_size=1)(
+            delayed(vp.trial_job)(k, sid, hearing, QUIET_TRIALS - vp.N_TRIALS, 1) for sid, k in quiet.items())
+        print(f'extra quiet trials: {sum(done)} sets of {QUIET_TRIALS - vp.N_TRIALS} written in '
+              f'{(time.time() - t0) / 60:.1f} min', flush=True)
     index = {sid: tc.trialset_key(vp.trial_spec(k, sid, hearing)) for sid, k in pkeys.items()}
     path = os.path.join(out_dir(), f'trial_index_{hearing}{vp._sr_suffix()}.json')
     old = json.load(open(path)) if os.path.exists(path) else {}
@@ -247,13 +258,19 @@ def word_features(word, pkeys, hearing, sigma, seed):
     '''
     {condition: {token: features (trial, n)}} for one word; condition 'quiet' or S/B.
     '''
-    rng = np.random.default_rng([seed, 29, int.from_bytes(word.encode(), 'little') % (2 ** 31)])
+    wtag = int.from_bytes(word.encode(), 'little') % (2 ** 31)
+    rng = np.random.default_rng([seed, 29, wtag])
     fs = vp.CENTRAL['fs_out']
-    out = {'quiet': {0: features(vp.load_ic(pkeys[stim_id(word, None, 0)], stim_id(word, None, 0), hearing),
-                                 fs, sigma, rng)}}
+    sid = stim_id(word, None, 0)
+    out = {'quiet': {0: features(vp.load_ic(pkeys[sid], sid, hearing), fs, sigma, rng)}}
     for s in SNRS:
         out[s] = {k: features(vp.load_ic(pkeys[stim_id(word, s, k)], stim_id(word, s, k), hearing), fs, sigma, rng)
                   for k in range(N_MASKER_TOKENS)}
+    if QUIET_TRIALS > vp.N_TRIALS:
+        # own generator, so the S/B features are the same as without the extra quiet trials
+        extra = vp.load_ic(pkeys[sid], sid, hearing, QUIET_TRIALS - vp.N_TRIALS, 1)
+        out['quiet'][0] = np.concatenate(
+            [out['quiet'][0], features(extra, fs, sigma, np.random.default_rng([seed, 29, wtag, 1]))])
     return out
 
 
@@ -288,7 +305,8 @@ def curve(sigma, hearing='NH', seed=None, n_jobs=None):
     Accuracy in quiet and at each S/B with internal noise ``sigma``.
 
     Fold k of N_MASKER_TOKENS tests masker token k and trains on the others;
-    quiet fold k tests Poisson trial k % N_TRIALS. TRAIN: 'split' (quiet has its
+    quiet fold k tests the quiet trials i with i % N_MASKER_TOKENS == k (with
+    fewer quiet trials than folds, trial k % QUIET_TRIALS). TRAIN: 'split' (quiet has its
     own classifier, the S/Bs share one), 'all' (one pooled classifier),
     'matched' (one per condition).
     Returns {'conditions', 'acc', 'confusion' {condition: per-word counts}, 'win50'}.
@@ -301,13 +319,15 @@ def curve(sigma, hearing='NH', seed=None, n_jobs=None):
         delayed(_this().word_features)(w, pkeys, hearing, float(sigma), seed) for w in names)
     conds = ['quiet'] + SNRS
     n_tr = vp.N_TRIALS
+    n_q = max(QUIET_TRIALS, n_tr)
     labels = np.arange(len(names))
     correct, count = np.zeros(len(conds)), np.zeros(len(conds))
     per_word = np.zeros((len(conds), len(names)))
     for k in range(N_MASKER_TOKENS):
         q = np.concatenate([f['quiet'][0] for f in F])
-        yq = np.repeat(labels, n_tr)
-        qtest = np.tile(np.arange(n_tr), len(names)) == k % n_tr
+        yq = np.repeat(labels, n_q)
+        qi = np.tile(np.arange(n_q), len(names))
+        qtest = (qi == k % n_q) if n_q == n_tr else (qi % N_MASKER_TOKENS == k)
         tr = {'quiet': (q[~qtest], yq[~qtest])}
         te = {'quiet': (q[qtest], yq[qtest])}
         for s in SNRS:
@@ -344,6 +364,7 @@ def feature_tag():
             + ('' if OUTPUT == 'gauss' else f'_out-{OUTPUT}')
             + ('' if OUTPUT == 'gauss' or SAT_SCALE == 1 else f'_sat{SAT_SCALE:g}')
             + ('' if SEED == 0 else f'_seed{SEED}')
+            + ('' if QUIET_TRIALS <= vp.N_TRIALS else f'_q{QUIET_TRIALS}')
             + ('' if OUTPUT == 'gauss' or N_UNIT == 'channel' else f'_n{N_UNIT}')
             + ('' if vp.IC_GAIN == 1 else f'_g{vp.IC_GAIN:g}' + ('' if OUTPUT == 'poisson' else f'-{vp.NOISE_PLACE}')))
 
@@ -387,7 +408,7 @@ if __name__ == '__main__':
              '--train': 'CGSIM_WIN_TRAIN', '--clf': 'CGSIM_WIN_CLF', '--seg': 'CGSIM_WIN_SEG',
              '--level': 'CGSIM_WIN_LEVEL', '--words': 'CGSIM_WIN_WORDS', '--jobs': 'CGSIM_N_JOBS',
              '--output': 'CGSIM_WIN_OUTPUT', '--sat-scale': 'CGSIM_WIN_SAT_SCALE', '--seed': 'CGSIM_WIN_SEED',
-             '--n-unit': 'CGSIM_WIN_N_UNIT'}
+             '--n-unit': 'CGSIM_WIN_N_UNIT', '--quiet-trials': 'CGSIM_WIN_QUIET_TRIALS'}
     args = []
     for a in sys.argv[1:]:
         k, _, v = a.partition('=')
