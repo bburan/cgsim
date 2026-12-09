@@ -63,7 +63,7 @@ from ..registry import CENTRAL
 from .base import CentralBackend
 from .common import (apply_row_gain, as_rows, blocks, from_rows, resample,
                      resampled_length, row_gain, row_gain_like)
-from .sfie import SFIE, bilinear_lowpass, sfie_stage
+from .sfie import SFIE, bilinear_lowpass, delay, sfie_stage
 
 
 DEFAULT_BMF = (2.0, 4.0, 8.0, 16.0, 32.0, 64.0)
@@ -159,7 +159,10 @@ class CarneyIC(CentralBackend):
     bs : dict, optional
         BS cell: ``A``, ``S`` (strength of BE inhibition), ``tau_ex_ratio``
         and ``tau_in_ratio`` (time constants of the CN excitation and the
-        BE inhibition, relative to the BE cell's tau_ex).
+        BE inhibition, relative to the BE cell's tau_ex). Optional
+        ``tau_in`` (s) sets the BE-inhibition time constant for every BMF
+        instead of ``tau_in_ratio``, and ``inh_delay`` (s, default 0) delays
+        the BE inhibition (Carney et al. 2015 LPBR cell: 5 ms and 0.7 ms).
     rectify : bool
         Half-wave rectify each stage (default True; see module notes).
     fs_internal : float
@@ -226,9 +229,11 @@ class CarneyIC(CentralBackend):
                 out[:, self.cell_types.index('BE'), j] = be
             if 'BS' in self.cell_types:
                 b_ex, a_ex = bilinear_lowpass(fs, self.bs['tau_ex_ratio'] * tau)
-                b_in, a_in = bilinear_lowpass(fs, self.bs['tau_in_ratio'] * tau)
+                tau_in = self.bs.get('tau_in') or self.bs['tau_in_ratio'] * tau
+                b_in, a_in = bilinear_lowpass(fs, tau_in)
+                inh = delay(be, self.bs.get('inh_delay', 0.0), fs)
                 y = self.bs['A'] * (signal.lfilter(b_ex, a_ex, cn, axis=-1)
-                                    - self.bs['S'] * signal.lfilter(b_in, a_in, be, axis=-1))
+                                    - self.bs['S'] * signal.lfilter(b_in, a_in, inh, axis=-1))
                 if self.rectify:
                     np.clip(y, 0, None, out=y)
                 out[:, self.cell_types.index('BS'), j] = y

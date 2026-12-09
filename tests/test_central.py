@@ -249,3 +249,22 @@ def test_calibrate_internal_noise():
     assert abs(d - 1.5) < 0.1
     assert abs(dprime_mafc(0.707, 3) - 1.27) < 0.02
     assert abs(dprime_mafc(0.76, 2) - 1.0) < 0.02
+
+
+def test_carney_bs_fixed_tau_and_delay():
+    '''
+    BS 'tau_in' (absolute) equal to tau_in_ratio x tau_ex reproduces the ratio
+    rule; 'inh_delay' changes the output (Carney et al. 2015 LPBR cell).
+    '''
+    import numpy as np
+    from cgsim.central.carney import CarneyIC
+    fs, t = 10000.0, np.arange(4000) / 10000.0
+    x = (200 * (1 + np.sin(2 * np.pi * 64 * t)))[None]
+    ref = CarneyIC(bmf=[64.0], fs_internal=fs)
+    tau = ref.tau_ex[0]
+    same = CarneyIC(bmf=[64.0], fs_internal=fs, bs={'tau_in': 1.5 * tau})
+    late = CarneyIC(bmf=[64.0], fs_internal=fs, bs={'tau_in': 5e-3, 'inh_delay': 0.7e-3})
+    a, b, c = (m._ic_bank(x, fs) for m in (ref, same, late))
+    np.testing.assert_allclose(a, b, rtol=1e-12)
+    assert not np.allclose(a[:, 1], c[:, 1])
+    np.testing.assert_allclose(a[:, 0], c[:, 0])      # BE unaffected
