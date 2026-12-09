@@ -146,10 +146,40 @@ CLASSIFIER = os.environ.get('CGSIM_VOWEL_CLF', 'centroid')
 N_MASKER_TOKENS = 5
 # Central gain. IC_S: BE inhibition strength (CarneyIC default 1.5); the BE time
 # constants are held at their S = 1.5 values so only the inhibition changes.
-IC_S = float(os.environ.get('CGSIM_IC_S', '1.5'))
-if IC_S != 1.5:
+#: Front end. 'population': age-30 synapse-scaled SR channels with Poisson AN trials before
+#: the CN (runs up to 2026-12-02). 'carney2015': Carney, Li and McDonough (2015, eNeuro
+#: 2:e0004-15): one HSR fibre's expected rate per CF drives the CN/IC directly (no fibre
+#: scaling, no MSR/LSR, no AN noise); CN as their Table 1; BP (BE) cell of their Fig. 3B
+#: (tau_in = tau_ex, delay 2 tau_ex, Aex 3, Ainh/Aex = S, 1.4 in the paper) with tau_ex per BMF
+#: from the linear-chain rule at S 1.4; LPBR (BS) cell of Fig. 3B (excitation from the CN with
+#: the BP tau_ex, Aex 1; BP inhibition, Ainh 2, 5-ms alpha, 0.7-ms delay). The IC response is
+#: one noise-free array per stimulus; all noise is in the IC output stage.
+PIPELINE = os.environ.get('CGSIM_PIPELINE', 'population')
+CARNEY_S_REF = 1.4
+if PIPELINE == 'carney2015':
     from cgsim.central.carney import tau_for_bmf as _tau_for_bmf
-    CENTRAL = {**CENTRAL, 'ic': {'S': IC_S}, 'tau_ex': [_tau_for_bmf(b) for b in CENTRAL['bmf']]}
+    IC_S = float(os.environ.get('CGSIM_IC_S', str(CARNEY_S_REF)))
+    _bp = {'A': 3.0, 'S': CARNEY_S_REF, 'tau_in_ratio': 1.0, 'delay_ratio': 2.0}
+    CENTRAL = {**CENTRAL, 'ic': {**_bp, 'S': IC_S},
+               'tau_ex': [round(_tau_for_bmf(b, _bp), 9) for b in CENTRAL['bmf']],
+               'bs': {'A': 1.0, 'S': 2.0, 'tau_ex_ratio': 1.0, 'tau_in_ratio': 1.5,
+                      'tau_in': 5e-3, 'inh_delay': 0.7e-3}}
+    RUN_TAG += '_carney2015'
+elif PIPELINE == 'population':
+    IC_S = float(os.environ.get('CGSIM_IC_S', '1.5'))
+    if IC_S != 1.5:
+        from cgsim.central.carney import tau_for_bmf as _tau_for_bmf
+        CENTRAL = {**CENTRAL, 'ic': {'S': IC_S}, 'tau_ex': [_tau_for_bmf(b) for b in CENTRAL['bmf']]}
+else:
+    raise ValueError(f'CGSIM_PIPELINE must be population or carney2015, got {PIPELINE!r}')
+#: carney2015 only: AN noise before the CN. 'off' (default): the HSR expected rate drives the
+#: CN/IC (noise-free IC). A number a: each trial draws Poisson counts of n = a x (age-30 HSR
+#: synapses per IHC) x (IHCs per channel) fibres from the HSR rate and divides by n, so the
+#: CN/IC input keeps its single-fibre scale but carries the Poisson noise of n fibres
+#: (a = 1: 107-489 fibres per channel). The IC is then computed and cached per trial.
+AN_NOISE = os.environ.get('CGSIM_AN_NOISE', 'off')
+AN_NOISE = None if AN_NOISE.lower() == 'off' else float(AN_NOISE)
+AN_NOISE_TRIALS = int(os.environ.get('CGSIM_WIN_OUT_TRIALS', '20'))
 # IC_GAIN: gain g on the IC output, applied with the internal noise in features();
 # NOISE_PLACE: noise added after g ('post') or before it ('pre').
 IC_GAIN = float(os.environ.get('CGSIM_IC_GAIN', '1'))
@@ -273,7 +303,9 @@ def ic_stage_key():
     c = central()
     cfg = {'central': 'carney_ic', **c._config(), 'post_noise': c.config().get('post_noise'),
            'pre_noise': c.config().get('pre_noise')}
-    if SR_CHANNELS != 'pooled':          # pooled keeps the original key (existing cache)
+    if PIPELINE == 'carney2015':
+        cfg['pipeline'] = PIPELINE
+    elif SR_CHANNELS != 'pooled':          # pooled keeps the original key (existing cache)
         cfg['sr_channels'] = SR_GROUPINGS[SR_CHANNELS]
         cfg['sr_scale'] = SR_SCALE
     return __import__('cgsim.trialcache', fromlist=['stage_key']).stage_key(cfg)
@@ -285,7 +317,17 @@ def trial_spec(pkey, sid, hearing, n_trials=None, part=0):
     seed (part 0 keeps the original key), e.g. extra quiet trials for WIN.
     '''
     from cgsim.trialcache import trialset_spec
+    if PIPELINE == 'carney2015' and AN_NOISE is None:
+        # one noise-free response per stimulus, from the HSR expected rate
+        return trialset_spec([pkey], {'an_input': 'HSR expected rate, one fibre'}, None, 1, None)
     _, s = profiles(hearing)
+    if PIPELINE == 'carney2015':
+        # HSR rate with the Poisson noise of AN_NOISE x the age-30 HSR fibre count per channel
+        pop = {'an_input': 'HSR rate, Poisson of n fibres / n', 'synaptogram': s.to_dict(),
+               'cf_range': [PERIPHERY['cfs'][0], PERIPHERY['cfs'][-1]], 'fibres_per_section': 'greenwood',
+               'an_noise_scale': AN_NOISE}
+        tag = int(hashlib.sha1(sid.encode()).hexdigest()[:8], 16)
+        return trialset_spec([pkey], pop, {'fano': 1.0}, AN_NOISE_TRIALS, [1, SEED_TAG, tag, 77])
     pop = {'synaptogram': s.to_dict(), 'cf_range': [PERIPHERY['cfs'][0], PERIPHERY['cfs'][-1]],
            'cf_stride': 1, 'fibres_per_section': FIBRES_PER_SECTION}
     tag = int(hashlib.sha1(sid.encode()).hexdigest()[:8], 16)
@@ -302,6 +344,28 @@ def trial_job(pkey, sid, hearing, n_trials=None, part=0):
     skey = ic_stage_key()
     if tc.has_chunk(spec, 'ic', skey, 0):
         return 0
+    if PIPELINE == 'carney2015':
+        an = PeripheryCache(PCACHE).load('an', pkey).sel(fiber='HSR')    # spikes/s, (cf, time)
+        if AN_NOISE is None:
+            out = central().process(an.expand_dims(trial=[0]))          # (trial=1, type, bmf, cf, time)
+        else:
+            from cgsim.deafferentation import ihcs_per_channel
+            _, s = profiles(hearing)
+            n = (s.counts(an.cf.values).sel(fiber='HSR').values
+                 * np.asarray(ihcs_per_channel(an.cf.values, 'greenwood')) * AN_NOISE)[:, None]
+            rng = np.random.default_rng(spec['seed'])
+            expected = an * n
+            expected.attrs = dict(an.attrs)                             # arithmetic drops attrs (fs)
+            noisy = sample_population(expected, rng, n_trials=spec['n_trials'])
+            noisy = noisy.copy(data=noisy.values / n.astype(noisy.dtype))   # keeps attrs
+            out = central().process(noisy)                              # (trial, type, bmf, cf, time)
+        meta = {'dims': list(out.dims[1:]), 'fs': float(out.attrs['fs']), 'dtype': 'float32',
+                'coords': {d: np.asarray(out[d].values).tolist() for d in out.dims[1:] if d != 'time'},
+                'central': central().config(), 'pipeline': PIPELINE, 'stimulus': sid,
+                'an_noise_scale': AN_NOISE}
+        tc.prepare(spec, 'ic', skey, meta, 1)
+        tc.save_chunk(spec, 'ic', skey, 0, out.values.astype(np.float32))
+        return 1
     _, s = profiles(hearing)
     import xarray as xr
     from cgsim.deafferentation import ihcs_per_channel
@@ -341,6 +405,9 @@ def _sr_suffix():
     '''
     File-name tag of the trial-generation options (SR channels, fibre count).
     '''
+    if PIPELINE == 'carney2015':
+        return ('_hsr' + ('' if AN_NOISE is None else f'_an{AN_NOISE:g}')
+                + ('' if IC_S == CARNEY_S_REF else f'_S{IC_S:g}'))
     tag = '' if SR_CHANNELS == 'pooled' else f'_{SR_CHANNELS}' + (
         '' if SR_SCALE == 'synapses' else f'_scale-{SR_SCALE}')
     if FIBRES_PER_SECTION != 'greenwood':

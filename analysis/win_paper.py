@@ -46,6 +46,11 @@ Options (also env, so joblib workers see them):
     --seed=0                     CGSIM_WIN_SEED: seed of the output-stage noise
     --n-unit=channel|ihc         CGSIM_WIN_N_UNIT: N per IC channel or per IHC width (see neurons_per_channel)
     --quiet-trials=20            CGSIM_WIN_QUIET_TRIALS: quiet trials per word (4 = main trial set only)
+    --pipeline=population|carney2015  CGSIM_PIPELINE: front end (see vowel_paper.PIPELINE)
+    --out-trials=20              CGSIM_WIN_OUT_TRIALS: carney2015 output-stage trials per stimulus
+    --an-noise=off               CGSIM_AN_NOISE: carney2015 AN Poisson noise before the CN, as a
+                                 multiple of the age-30 HSR fibre count (1 = 107-489 per channel);
+                                 the IC is then cached per trial. sigma 'inf' = no output noise.
 Results go to OUT_BASE/<task key>/.
 '''
 import json
@@ -76,6 +81,14 @@ OUTPUT = os.environ.get('CGSIM_WIN_OUTPUT', 'gauss')
 #: (BE 69.6e3, BS 162.6e3; 120 WIN stimuli), i.e. p99 sits at tanh(0.5) = 46% of R_MAX.
 SAT_SCALE = float(os.environ.get('CGSIM_WIN_SAT_SCALE', '1'))
 SAT_K = {'BE': 1.4e5 * SAT_SCALE, 'BS': 3.25e5 * SAT_SCALE}
+#: carney2015 front end: noise-free IC per stimulus, so the output stage draws OUT_TRIALS
+#: Poisson trials of every stimulus (quiet and SNR alike); K by the same rule (2 x NH p99 over
+#: 120 WIN stimuli at S 1.4: BE 113.7, BS 108.3 spikes/s).
+OUT_TRIALS = int(os.environ.get('CGSIM_WIN_OUT_TRIALS', '20'))
+CARNEY = vp.PIPELINE == 'carney2015'
+SAT_K_CARNEY_BE, SAT_K_CARNEY_BS = (float(x) for x in os.environ.get('CGSIM_WIN_SAT_K_CARNEY', '227.5,216.7').split(','))
+if CARNEY:
+    SAT_K = {'BE': SAT_K_CARNEY_BE * SAT_SCALE, 'BS': SAT_K_CARNEY_BS * SAT_SCALE}
 SEED = int(os.environ.get('CGSIM_WIN_SEED', '0'))
 #: Unit of N for the Poisson output: 'channel' (neurons per IC channel) or 'ihc'
 #: (neurons per IHC width of cochlea, per cell type and BMF; see neurons_per_channel).
@@ -173,7 +186,7 @@ def run_trials(pkeys, hearing):
         delayed(vp.trial_job)(k, sid, hearing) for sid, k in pkeys.items())
     print(f'trials: {sum(done)} written in {(time.time() - t0) / 60:.1f} min', flush=True)
     quiet = {sid: k for sid, k in pkeys.items() if sid.split('|')[1] == 'quiet'}
-    if QUIET_TRIALS > vp.N_TRIALS and quiet:
+    if QUIET_TRIALS > vp.N_TRIALS and quiet and not CARNEY:
         t0 = time.time()
         done = Parallel(n_jobs=N_JOBS, verbose=5, batch_size=1)(
             delayed(vp.trial_job)(k, sid, hearing, QUIET_TRIALS - vp.N_TRIALS, 1) for sid, k in quiet.items())
@@ -234,6 +247,9 @@ def poisson_output(ic, fs, n_neurons, rng):
     k = np.array([SAT_K[t] for t in vp.CENTRAL['cell_types']], dtype=np.float32)
     k = k.reshape((-1,) + (1,) * 3)          # type axis is 4th from the end: (type, bmf, cf, time)
     drive = np.maximum(ic, 0) * np.float32(vp.IC_GAIN) / k
+    if np.isinf(n_neurons):
+        # no output noise: the expected rate (scale is irrelevant after z-scoring)
+        return ((R_MAX / fs) * np.tanh(drive)).astype(np.float32)
     lam = (R_MAX / fs) * np.tanh(drive) * neurons_per_channel(n_neurons, ic.ndim)
     return rng.poisson(lam).astype(np.float32)
 
@@ -262,6 +278,19 @@ def word_features(word, pkeys, hearing, sigma, seed):
     rng = np.random.default_rng([seed, 29, wtag])
     fs = vp.CENTRAL['fs_out']
     sid = stim_id(word, None, 0)
+    if CARNEY:
+        # noise-free IC (1, ...): OUT_TRIALS output-stage trials of each stimulus;
+        # with AN noise the IC already has OUT_TRIALS noisy trials
+        def load(i):
+            x = vp.load_ic(pkeys[i], i, hearing)
+            if x.shape[0] == OUT_TRIALS:
+                return x
+            assert x.shape[0] == 1, f'IC has {x.shape[0]} trials, expected 1 or {OUT_TRIALS}'
+            return np.broadcast_to(x, (OUT_TRIALS,) + x.shape[1:])
+        out = {'quiet': {0: features(load(sid), fs, sigma, rng)}}
+        for s in SNRS:
+            out[s] = {k: features(load(stim_id(word, s, k)), fs, sigma, rng) for k in range(N_MASKER_TOKENS)}
+        return out
     out = {'quiet': {0: features(vp.load_ic(pkeys[sid], sid, hearing), fs, sigma, rng)}}
     for s in SNRS:
         out[s] = {k: features(vp.load_ic(pkeys[stim_id(word, s, k)], stim_id(word, s, k), hearing), fs, sigma, rng)
@@ -318,8 +347,8 @@ def curve(sigma, hearing='NH', seed=None, n_jobs=None):
     F = Parallel(n_jobs=n_jobs or min(N_JOBS, 12))(
         delayed(_this().word_features)(w, pkeys, hearing, float(sigma), seed) for w in names)
     conds = ['quiet'] + SNRS
-    n_tr = vp.N_TRIALS
-    n_q = max(QUIET_TRIALS, n_tr)
+    n_tr = OUT_TRIALS if CARNEY else vp.N_TRIALS
+    n_q = n_tr if CARNEY else max(QUIET_TRIALS, n_tr)
     labels = np.arange(len(names))
     correct, count = np.zeros(len(conds)), np.zeros(len(conds))
     per_word = np.zeros((len(conds), len(names)))
@@ -327,7 +356,7 @@ def curve(sigma, hearing='NH', seed=None, n_jobs=None):
         q = np.concatenate([f['quiet'][0] for f in F])
         yq = np.repeat(labels, n_q)
         qi = np.tile(np.arange(n_q), len(names))
-        qtest = (qi == k % n_q) if n_q == n_tr else (qi % N_MASKER_TOKENS == k)
+        qtest = (qi % N_MASKER_TOKENS == k) if n_q >= N_MASKER_TOKENS else (qi == k % n_q)
         tr = {'quiet': (q[~qtest], yq[~qtest])}
         te = {'quiet': (q[qtest], yq[qtest])}
         for s in SNRS:
@@ -364,7 +393,8 @@ def feature_tag():
             + ('' if OUTPUT == 'gauss' else f'_out-{OUTPUT}')
             + ('' if OUTPUT == 'gauss' or SAT_SCALE == 1 else f'_sat{SAT_SCALE:g}')
             + ('' if SEED == 0 else f'_seed{SEED}')
-            + ('' if QUIET_TRIALS <= vp.N_TRIALS else f'_q{QUIET_TRIALS}')
+            + (('' if OUT_TRIALS == 20 else f'_t{OUT_TRIALS}') if CARNEY
+               else '' if QUIET_TRIALS <= vp.N_TRIALS else f'_q{QUIET_TRIALS}')
             + ('' if OUTPUT == 'gauss' or N_UNIT == 'channel' else f'_n{N_UNIT}')
             + ('' if vp.IC_GAIN == 1 else f'_g{vp.IC_GAIN:g}' + ('' if OUTPUT == 'poisson' else f'-{vp.NOISE_PLACE}')))
 
@@ -408,7 +438,9 @@ if __name__ == '__main__':
              '--train': 'CGSIM_WIN_TRAIN', '--clf': 'CGSIM_WIN_CLF', '--seg': 'CGSIM_WIN_SEG',
              '--level': 'CGSIM_WIN_LEVEL', '--words': 'CGSIM_WIN_WORDS', '--jobs': 'CGSIM_N_JOBS',
              '--output': 'CGSIM_WIN_OUTPUT', '--sat-scale': 'CGSIM_WIN_SAT_SCALE', '--seed': 'CGSIM_WIN_SEED',
-             '--n-unit': 'CGSIM_WIN_N_UNIT', '--quiet-trials': 'CGSIM_WIN_QUIET_TRIALS'}
+             '--n-unit': 'CGSIM_WIN_N_UNIT', '--quiet-trials': 'CGSIM_WIN_QUIET_TRIALS',
+             '--pipeline': 'CGSIM_PIPELINE', '--out-trials': 'CGSIM_WIN_OUT_TRIALS',
+             '--an-noise': 'CGSIM_AN_NOISE'}
     args = []
     for a in sys.argv[1:]:
         k, _, v = a.partition('=')
