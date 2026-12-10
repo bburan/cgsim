@@ -35,8 +35,10 @@ Usage (from the cg venv):
     python win_paper.py curve [hearing] sigma           # one curve (e.g. D/HH at the NH sigma)
 Options (also env, so joblib workers see them):
     --sr, --sr-scale, --fps, --S, --gain, --noise   as in vowel_paper.py (shared env names)
-    --train=split|all|matched    CGSIM_WIN_TRAIN (default split)
-    --clf=centroid|lda           CGSIM_WIN_CLF (default centroid)
+    --train=split|all|matched|quiet|snr24  CGSIM_WIN_TRAIN (default split; quiet / snr24: templates
+                                 from quiet / from 24 dB SNR only, tested at every condition)
+    --clf=centroid|lda|poisson   CGSIM_WIN_CLF (default centroid; poisson: Poisson maximum-likelihood
+                                 decoder on the raw counts, no z-scoring; see _fit_predict)
     --seg=0.05                   CGSIM_WIN_SEG: feature segment length (s)
     --level=80                   CGSIM_WIN_LEVEL: babble level (dB SPL)
     --words=all|1|2              CGSIM_WIN_WORDS: both lists (70 words) or one list (35)
@@ -315,6 +317,16 @@ def _fit_predict(Xtr, ytr, Xtests):
             z = (X - mu) / sd
             out.append(classes[np.argmin(c2 - 2 * z @ cent.T, 1)])
         return out
+    if CLASSIFIER == 'poisson':
+        # Poisson maximum likelihood: word k's template is its mean count per feature, lam_k;
+        # answer = argmax_k sum_f [x_f log lam_kf - lam_kf]. Features are segment means of 5-ms
+        # counts (10-11 bins each), so this is the Poisson log likelihood up to a near-uniform
+        # scale. lam is floored at 1e-3 x its overall mean so log 0 cannot occur.
+        classes = np.unique(ytr)
+        lam = np.stack([Xtr[ytr == k].mean(0) for k in classes]).astype(np.float64)
+        lam = np.maximum(lam, 1e-3 * max(float(lam.mean()), 1e-12))
+        w, b = np.log(lam).T, lam.sum(1)[None]
+        return [classes[np.argmax(X.astype(np.float64) @ w - b, 1)] for X in Xtests]
     if CLASSIFIER != 'lda':
         raise ValueError(f'unknown classifier {CLASSIFIER!r}')
     from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -337,8 +349,10 @@ def curve(sigma, hearing='NH', seed=None, n_jobs=None):
     quiet fold k tests the quiet trials i with i % N_MASKER_TOKENS == k (with
     fewer quiet trials than folds, trial k % QUIET_TRIALS). TRAIN: 'split' (quiet has its
     own classifier, the S/Bs share one), 'all' (one pooled classifier),
-    'matched' (one per condition).
-    Returns {'conditions', 'acc', 'confusion' {condition: per-word counts}, 'win50'}.
+    'matched' (one per condition), 'quiet' (one classifier trained on the quiet
+    training draws only) or 'snr24' (trained on the 24 dB training tokens only); the
+    last two are tested at every condition, so the templates never see the lower SNRs.
+    Returns {'conditions', 'acc', 'per_word' {condition: per-word proportion correct}, 'win50'}.
     '''
     from joblib import Parallel, delayed
     seed = SEED if seed is None else seed
@@ -373,6 +387,8 @@ def curve(sigma, hearing='NH', seed=None, n_jobs=None):
                                  np.concatenate([tr[c][1] for c in conds]), [te[c][0] for c in conds])
         elif TRAIN == 'matched':
             preds = [_fit_predict(*tr[c], [te[c][0]])[0] for c in conds]
+        elif TRAIN in ('quiet', 'snr24'):
+            preds = _fit_predict(*tr['quiet' if TRAIN == 'quiet' else 24], [te[c][0] for c in conds])
         else:
             raise ValueError(f'unknown TRAIN {TRAIN!r}')
         for j, (c, p) in enumerate(zip(conds, preds)):
@@ -451,7 +467,7 @@ if __name__ == '__main__':
     if len(args) < len(sys.argv) - 1:
         import subprocess
         raise SystemExit(subprocess.call([sys.executable, '-I', os.path.abspath(__file__)] + args))
-    if (TRAIN not in ('split', 'all', 'matched') or CLASSIFIER not in ('centroid', 'lda')
+    if (TRAIN not in ('split', 'all', 'matched', 'quiet', 'snr24') or CLASSIFIER not in ('centroid', 'lda', 'poisson')
             or WORDS not in ('all', '1', '2') or vp.SR_CHANNELS not in vp.SR_GROUPINGS
             or OUTPUT not in ('gauss', 'poisson') or N_UNIT not in ('channel', 'ihc')):
         raise SystemExit(f'bad option: train={TRAIN} clf={CLASSIFIER} words={WORDS} sr={vp.SR_CHANNELS}')
